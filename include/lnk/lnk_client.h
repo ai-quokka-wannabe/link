@@ -63,7 +63,7 @@ typedef int32_t LnkStatus;
 /*! The peer sent something the wire contract refuses. The connection is over: a peer that
     framed one message wrongly will frame the next wrongly too. */
 #define LNK_FRAME_REFUSED 5
-/*! The handshake bytes were not the handshake. */
+/*! A malformed handshake or Disk header, including a non-finite recorded tick length. */
 #define LNK_GARBLED 6
 #define LNK_IO 7
 /*! A null pointer, an unreadable string, a role that is not a role. The library refuses the
@@ -290,7 +290,7 @@ typedef struct LnkClientVTable {
         The path must end in .disk and never climb with '..' (LNK_REFUSED otherwise). The header names this build's protocol fingerprint
         and the world, tick, dt and reflection attenuation given here, exactly as a WELCOME would; since ABI 11 (protocol v13)
         `reflection_attenuation` is judged as a WELCOME's is - finite, in [0, 1] - and refused (LNK_REFUSED) before any file is
-        touched. Master Control feeds it
+        touched. The same refusal applies to a non-finite tick length. Master Control feeds it
         from the same per-subscriber loop as every citizen: the state log is what was said, in
         the wire's own bytes, and a replay viewer is a spectator that opened it. */
     LnkClient* (*record_open)(const char* path_utf8, uint64_t world_fingerprint, uint64_t start_tick, float nominal_dt_seconds, float reflection_attenuation,
@@ -298,7 +298,8 @@ typedef struct LnkClientVTable {
 
     /*! A client whose socket is a file, the reading half: open a recording and judge its header
         as a handshake is judged - another contract or another world is refused in the same words
-        a server uses. `out_welcome` is filled as a server would fill it: the start tick, the dt,
+        a server uses. A malformed header, including a non-finite tick length, returns NULL
+        with LNK_GARBLED. `out_welcome` is filled as a server would fill it: the start tick, the dt,
         client id 0, the world, and the reflection attenuation the recording was made with. Then poll yields the recorded frames in order, send_* are refused
         (LNK_BAD_ARGUMENT - a replay has nobody to talk to), and the end of the file answers
         LNK_PEER_CLOSED: the recording is over. */

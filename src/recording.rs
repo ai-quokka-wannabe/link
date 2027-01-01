@@ -95,6 +95,10 @@ impl RecordingHeader {
         };
         let mut fingerprint = [0u8; 32];
         fingerprint.copy_from_slice(&bytes[12..44]);
+        let nominal_dt_seconds = f32::from_le_bytes([bytes[60], bytes[61], bytes[62], bytes[63]]);
+        if !nominal_dt_seconds.is_finite() {
+            return Err(TransportError::Garbled("a recording whose tick length is not finite"));
+        }
         let reflection_attenuation = f32::from_le_bytes([bytes[72], bytes[73], bytes[74], bytes[75]]);
         if !is_reflection_attenuation(reflection_attenuation) {
             return Err(TransportError::Garbled("a recording whose reflection attenuation is not a fraction in [0, 1]"));
@@ -104,7 +108,7 @@ impl RecordingHeader {
             fingerprint,
             world_fingerprint: u64_at(44),
             start_tick: u64_at(52),
-            nominal_dt_seconds: f32::from_le_bytes([bytes[60], bytes[61], bytes[62], bytes[63]]),
+            nominal_dt_seconds,
             start_unix_seconds: u64_at(64),
             reflection_attenuation,
         })
@@ -145,7 +149,7 @@ pub struct Recorder {
 impl Recorder {
     /// Create the file and write its header. The fingerprint is this build's own; the world
     /// fingerprint, the start and the reflection attenuation are the caller's, as a WELCOME's
-    /// would be - and the attenuation is judged as the codec judges a WELCOME's, before the
+    /// would be - and both floats are judged as the codec judges a WELCOME's, before the
     /// file is touched.
     pub fn create(
         path: &Path,
@@ -156,6 +160,11 @@ impl Recorder {
         start_unix_seconds: u64,
     ) -> Result<Recorder, TransportError> {
         let path = judged_path(path)?;
+        if !nominal_dt_seconds.is_finite() {
+            return Err(TransportError::Refused {
+                reason: "link: a Disk's tick length must be finite".to_string(),
+            });
+        }
         if !is_reflection_attenuation(reflection_attenuation) {
             return Err(TransportError::Refused {
                 reason: "link: a Disk's reflection attenuation is a fraction in [0, 1]".to_string(),
@@ -351,6 +360,28 @@ mod tests {
         let not_a_disk = crate::scratch::scratch("link-not-a-disk.txt");
         assert!(matches!(Recorder::create(&not_a_disk, 1, 0, 0.031_25, 0.9, 0), Err(TransportError::Refused { .. })));
         assert!(!not_a_disk.exists(), "a refused path is never touched");
+    }
+
+    #[test]
+    fn a_disk_refuses_a_non_finite_tick_length_before_it_replaces_a_file() {
+        let path = scratch("tick-length");
+        std::fs::write(&path, b"keep me").expect("write");
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(matches!(Recorder::create(&path, 1, 0, bad, 0.9, 0), Err(TransportError::Refused { .. })));
+            assert_eq!(std::fs::read(&path).expect("untouched"), b"keep me");
+        }
+    }
+
+    #[test]
+    fn a_disk_refuses_a_non_finite_tick_length_on_replay() {
+        let path = scratch("tick-length-replay");
+        Recorder::create(&path, 1, 0, 0.031_25, 0.9, 0).expect("create").close();
+        let mut bytes = std::fs::read(&path).expect("read");
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            bytes[60..64].copy_from_slice(&bad.to_le_bytes());
+            std::fs::write(&path, &bytes).expect("write");
+            assert!(matches!(Replayer::open(&path, 1), Err(TransportError::Garbled(words)) if words.contains("tick length")));
+        }
     }
 
     #[test]

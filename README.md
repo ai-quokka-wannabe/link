@@ -104,7 +104,8 @@ and the listening server, localhost-only while the trust stance holds; no panic 
 it, and the default port is 30702, Tron's own designation guarding the doorway. Every message
 flows its own way only, and an end speaking the other's words is hung up on. Beside the wire, the
 Disk: a recorder whose socket is a file and a replayer that reads it back through the same
-table, so a world's life is replayed by the very code that heard it. The consumers are
+table, so a world's life is replayed by the very code that heard it. A Disk and a live WELCOME
+require the same finite tick length and reflection attenuation in [0, 1]. The consumers are
 Master Control (the server half) and TronGrid Lite (both client roles). The etapes and what is
 open live in [TODO.md](TODO.md), the history in [CHANGELOG.md](CHANGELOG.md).
 
