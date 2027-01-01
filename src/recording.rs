@@ -229,7 +229,7 @@ impl Replayer {
     pub fn open(path: &Path, world_fingerprint: u64) -> Result<Replayer, TransportError> {
         let mut file = BufReader::new(File::open(judged_path(path)?)?);
         let header = RecordingHeader::read_from(&mut file)?;
-        if header.fingerprint != recorded_fingerprint() {
+        if header.protocol_version != PROTOCOL_VERSION || header.fingerprint != recorded_fingerprint() {
             return Err(TransportError::Refused {
                 reason: if header.protocol_version == PROTOCOL_VERSION {
                     "link: this recording was made with a modified lnk_protocol.h at the same version - one of us carries a modified header".to_string()
@@ -428,6 +428,11 @@ mod tests {
             }
             other => panic!("expected a worded refusal, got {:?}", other.err()),
         }
+
+        // The fingerprint tool omits the version line. Either disagreement alone is enough.
+        write(PROTOCOL_VERSION - 1, recorded_fingerprint());
+        assert!(matches!(Replayer::open(&path, 1), Err(TransportError::Refused { reason })
+            if reason.contains(&format!("version {}", PROTOCOL_VERSION - 1)) && reason.contains(&format!("version {PROTOCOL_VERSION}"))));
 
         write(PROTOCOL_VERSION, other);
         match Replayer::open(&path, 1) {

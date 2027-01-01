@@ -229,7 +229,7 @@ typedef struct LnkClientVTable {
     uint16_t (*server_port)(LnkServer* server);
 
     /*! One knock, if somebody knocked: accepts a pending connection and walks the whole
-        handshake - magic, HELLO, the protocol fingerprint comparison, the world fingerprint
+        handshake - magic, HELLO, the protocol version and fingerprint, the world fingerprint
         comparison against the listener's own, refusals in words to the far end - bounded by
         the timeout - zero is LNK_BAD_ARGUMENT, judged before any knock is answered. LNK_NOTHING_YET when nobody is waiting; turn the loop and ask again. On
         success returns the conversation - poll, flush and close apply to it exactly as to a

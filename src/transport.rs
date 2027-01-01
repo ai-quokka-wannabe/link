@@ -512,7 +512,7 @@ fn read_answer(stream: &mut TcpStream, header: &mut [u8; FRAME_HEADER_BYTES]) ->
 }
 
 /// The server half of the handshake: expect the magic, expect a HELLO, compare the protocol
-/// fingerprint against this build's own and the world fingerprint against the listener's, and
+/// version and fingerprint against this build's own and the world fingerprint against the listener's, and
 /// refuse in words — bad magic, wrong contract, invalid role, a different world — or hand back
 /// the framed connection beside the client's HELLO. The caller sends WELCOME itself, promptly:
 /// only it knows the current tick.
@@ -553,7 +553,7 @@ pub fn accept(stream: TcpStream, timeout: Duration, world_fingerprint: u64) -> R
         Err(error) => return Err(TransportError::Frame(error)),
     };
 
-    if hello.fingerprint != recorded_fingerprint() {
+    if hello.protocol_version != PROTOCOL_VERSION || hello.fingerprint != recorded_fingerprint() {
         // Two builds can agree about the version number and still disagree about the bytes -
         // a modified header without a bump. Naming two equal numbers at each other would be
         // technically true and perfectly unhelpful, so that case gets its own words.
@@ -564,7 +564,7 @@ pub fn accept(stream: TcpStream, timeout: Duration, world_fingerprint: u64) -> R
             )
         } else {
             format!(
-                "link: protocol fingerprint mismatch: you speak protocol version {}, this end speaks version {} - rebuild against this end's lnk_protocol.h\n",
+                "link: protocol mismatch: you speak protocol version {}, this end speaks version {} - rebuild against this end's lnk_protocol.h\n",
                 hello.protocol_version, PROTOCOL_VERSION
             )
         };
@@ -746,6 +746,38 @@ mod tests {
             reason.contains(&format!("same version {PROTOCOL_VERSION}")) && reason.contains("modified"),
             "equal versions with differing bytes must be named as a modified header, not two equal numbers - got: {reason}"
         );
+    }
+
+    #[test]
+    fn a_matching_fingerprint_does_not_excuse_another_protocol_version() {
+        let (listener, address) = loopback();
+        listener.set_nonblocking(true).expect("non-blocking listener");
+        let client = std::thread::spawn(move || {
+            let mut hello = local_hello(Role::Spectator, WORLD);
+            hello.protocol_version = PROTOCOL_VERSION + 1;
+            connect(address, &hello, PATIENCE)
+        });
+        let deadline = std::time::Instant::now() + PATIENCE;
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    if client.is_finished() {
+                        panic!("the client finished before accept: {:?}", client.join().expect("client").err());
+                    }
+                    assert!(std::time::Instant::now() < deadline, "no client arrived within patience");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("accept failed: {error}"),
+            }
+        };
+        let verdict = accept(stream, PATIENCE, WORLD);
+        let Err(TransportError::Refused { reason }) = verdict else {
+            panic!("a version mismatch must be refused, got {:?}", verdict.err());
+        };
+        assert!(reason.contains(&format!("version {}", PROTOCOL_VERSION + 1)), "{reason}");
+        assert!(reason.contains(&format!("version {PROTOCOL_VERSION}")), "{reason}");
+        assert!(matches!(client.join().expect("client"), Err(TransportError::Refused { reason: heard }) if heard == reason.trim_end()));
     }
 
     #[test]

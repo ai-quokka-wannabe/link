@@ -481,6 +481,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check the protocol version as well as the fingerprint.** The fingerprint leaves out the
+  version line. A HELLO or Disk with the right bytes and the wrong number used to pass.
+  Both now have to agree, with both versions named on disagreement. Protocol 14 and client
+  ABI 12 stay as they are.
+
 - **The shared skills learn the day's lessons.** `windows-build` says how to catch a stale CMake cache that turns
   Release into an unoptimised validation build, `org-pr-flow` how parallel PRs, self-filed dismissals and
   `temp_dir()` in tests go wrong, and `live-world` (where present) how to measure a life's timing - mirrored

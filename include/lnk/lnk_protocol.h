@@ -47,9 +47,8 @@ extern "C"
 #endif
 
 /*! Bumped whenever any declaration in this header changes meaning or layout. The handshake
-    carries the header's fingerprint rather than this number, so two ends disagreeing about the
-    bytes are refused even when they agree about the number; the number exists for the
-    human-readable refusal. */
+    and the Disk carry both this number and the header's fingerprint. Both must match. The
+    fingerprint omits the version line, so agreement on either alone tells only half the story. */
 #define LNK_PROTOCOL_VERSION 14u
 
 /*! The port Master Control listens on when nobody names another - a default and only a
@@ -90,7 +89,7 @@ extern "C"
 
     The handshake, in full: the client sends the magic, then a HELLO frame; the server answers
     with a WELCOME frame and the connection is framed from then on. A server that refuses - bad
-    magic, wrong fingerprint, invalid role - sends a short UTF-8 line ending in '\n' and closes.
+    magic, wrong protocol version or fingerprint, wrong world, invalid role - sends a short UTF-8 line ending in '\n' and closes.
     The refusal is text rather than a frame, deliberately: it happens before the two ends have
     agreed they speak the same frames, which is exactly when a frame could not be trusted. A
     client therefore treats bytes received after its HELLO as either a WELCOME frame or, if the
