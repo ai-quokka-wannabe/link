@@ -481,6 +481,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Refuse impossible REZ lengths at the frame header.** The old check accepted every length
+  between the two limits, even one byte over an empty REZ. Link now asks whether whole rows
+  under the three caps can fill the frame before reading any payload.
+
 - **Keep a Disk's clock finite.** A non-finite tick length used to reach replay through the
   file header even though WELCOME refused it. Recording now checks before opening the file,
   preserving any earlier recording, and replay checks before returning the header.
