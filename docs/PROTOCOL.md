@@ -17,8 +17,12 @@ through) or a **creature host** (the Grid hosting a Program, such as rc-worm, an
 one of them loads the same `link` library, so both ends of every arrow in the
 [README's picture](../README.md) run one implementation.
 
-A spectator never sends ACTIONS or REZ: the library refuses to stage either on a spectator
-connection, and the server half hangs up on one that arrives.
+A spectator owns no body. The C table refuses to stage ACTIONS, REZ or DEREZ from a spectator,
+or PROPRIOCEPTION or REFUSED to one. Rust callers using the lower-level `Connection::queue`
+must check the role themselves. Every live connection checks the role on receipt.
+A host may request a leave for a creature it owns. Master Control checks ownership and
+broadcasts the accepted DEREZ. HELLO and WELCOME belong to the handshake alone.
+Repeating either ends that connection.
 
 ---
 

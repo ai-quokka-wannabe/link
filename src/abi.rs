@@ -337,8 +337,11 @@ fn detail_of(error: &TransportError) -> String {
         TransportError::PeerClosed => "link: the peer closed the connection".to_string(),
         TransportError::HandshakeTimedOut => "link: the handshake timed out".to_string(),
         TransportError::ActionsFromSpectator => "link: a spectator sent ACTIONS or REZ - the connection is over".to_string(),
+        TransportError::WrongWay(name @ ("HELLO" | "WELCOME")) => format!("link: {name} arrived after the handshake"),
+        TransportError::WrongWay("DEREZ") => "link: a spectator cannot send DEREZ".to_string(),
+        TransportError::WrongWay(name @ ("PROPRIOCEPTION" | "REFUSED")) => format!("link: {name} goes only from the server to a creature host"),
         TransportError::WrongWay(name) => {
-            let (sender, owner) = if matches!(*name, "HELLO" | "ACTIONS") {
+            let (sender, owner) = if *name == "ACTIONS" {
                 ("the server", "a client")
             } else {
                 ("a client", "the server")
@@ -558,6 +561,11 @@ fn queue_on(client: *mut LnkClient, message: &Message) -> LnkStatus {
     }
     // SAFETY: non-null was just checked; validity is the header's stated contract.
     let inner = unsafe { inner_of(client) };
+    match message {
+        Message::Derez(_) if !inner.end.may_send_intents() => return LNK_BAD_ARGUMENT,
+        Message::Refused(_) if !inner.end.may_send_proprioception() => return LNK_BAD_ARGUMENT,
+        _ => {}
+    }
     match inner.end.queue(message) {
         Ok(()) => LNK_OK,
         Err(_) => LNK_BAD_ARGUMENT,
@@ -1346,6 +1354,32 @@ mod tests {
         }
     }
 
+    // After the table refuses a send, the next legal message must be first on the wire.
+    fn exchange_ping(connection: *mut LnkClient, sent: u64, expected: u64) {
+        let table = vtable();
+        assert_eq!((table.send_ping)(connection, sent), LNK_OK);
+        let deadline = std::time::Instant::now() + PATIENCE;
+        let mut done = 0u8;
+        // SAFETY: all bits zero is a valid empty view. Only read the member named by a successful poll.
+        let mut view = unsafe { std::mem::zeroed::<MessageView>() };
+        loop {
+            assert!(std::time::Instant::now() < deadline, "the next legal frame never arrived");
+            if done == 0 {
+                assert_eq!((table.flush)(connection, &raw mut done), LNK_OK);
+            }
+            match (table.poll)(connection, &raw mut view) {
+                LNK_NOTHING_YET => std::thread::sleep(Duration::from_millis(1)),
+                LNK_OK => {
+                    assert_eq!(view.message_type, MessageType::Ping as u8);
+                    // SAFETY: the type byte just identified PING.
+                    assert_eq!(unsafe { view.payload.ping.nonce }, expected);
+                    return;
+                }
+                status => panic!("a refused frame escaped the send queue, status {status}"),
+            }
+        }
+    }
+
     #[test]
     fn a_spectator_cannot_stage_actions_and_a_creature_host_can() {
         let table = vtable();
@@ -1355,6 +1389,12 @@ mod tests {
         let port = (table.server_port)(server);
 
         for (role, expected) in [(Role::Spectator, LNK_BAD_ARGUMENT), (Role::CreatureHost, LNK_OK)] {
+            let refused = Refused {
+                tick: 7,
+                creature_id: 1,
+                reason: crate::protocol::RefusalReason::Owned as u8,
+                reserved0: [0; 3],
+            };
             let client_thread = std::thread::spawn(move || {
                 let table = vtable();
                 let address = CString::new(format!("127.0.0.1:{port}")).expect("address");
@@ -1363,6 +1403,7 @@ mod tests {
                 let client = (table.connect)(address.as_ptr(), role as u8, WORLD, 5_000, &raw mut welcome, &raw mut status, std::ptr::null_mut(), 0);
                 assert_eq!(status, LNK_OK);
 
+                assert_eq!((table.send_refused)(client, &raw const refused), LNK_BAD_ARGUMENT);
                 let actions = Actions {
                     tick: 7,
                     creature_id: 1,
@@ -1380,6 +1421,22 @@ mod tests {
                 let rez = bodiless_rez(1);
                 let rez_verdict = (table.send_rez)(client, &raw const rez, std::ptr::null(), std::ptr::null(), std::ptr::null());
                 assert_eq!(rez_verdict, verdict, "REZ and ACTIONS share one role rule at the sending half");
+                let derez = Derez {
+                    tick: 7,
+                    creature_id: 1,
+                    reserved0: [0; 4],
+                };
+                assert_eq!((table.send_derez)(client, &raw const derez), verdict, "a leave is the host's to send");
+                if role == Role::Spectator {
+                    exchange_ping(client, 21, 22);
+                } else {
+                    let mut done = 0u8;
+                    let deadline = std::time::Instant::now() + PATIENCE;
+                    while done == 0 {
+                        assert!(std::time::Instant::now() < deadline, "the host could not flush");
+                        assert_eq!((table.flush)(client, &raw mut done), LNK_OK);
+                    }
+                }
                 (table.close)(client);
                 verdict
             });
@@ -1410,6 +1467,33 @@ mod tests {
             let mut everything_left = 0u8;
             assert_eq!((table.flush)(connection, &raw mut everything_left), LNK_OK);
 
+            let refusal_status = (table.send_refused)(connection, &raw const refused);
+            // SAFETY: all fields accept an all-zero bit pattern, including the zero contact count.
+            let letter = unsafe { std::mem::zeroed::<Proprioception>() };
+            let letter_status = (table.send_proprioception)(connection, &raw const letter, std::ptr::null());
+            assert_eq!((refusal_status, letter_status), (expected, expected), "only a host can receive a letter");
+            if role == Role::Spectator {
+                exchange_ping(connection, 22, 21);
+            } else {
+                // A refusal from the caller must not precede the host's three legal frames.
+                let deadline = std::time::Instant::now() + PATIENCE;
+                // SAFETY: all bits zero is a valid empty view. Read only after a successful poll.
+                let mut view = unsafe { std::mem::zeroed::<MessageView>() };
+                for kind in [MessageType::Actions, MessageType::Rez, MessageType::Derez] {
+                    loop {
+                        assert!(std::time::Instant::now() < deadline, "no {kind:?} from the host");
+                        match (table.poll)(connection, &raw mut view) {
+                            LNK_NOTHING_YET => std::thread::sleep(Duration::from_millis(1)),
+                            LNK_OK => break,
+                            status => panic!("expected {kind:?}, got status {status}"),
+                        }
+                    }
+                    assert_eq!(view.message_type, kind as u8);
+                }
+                // SAFETY: the last successful poll returned DEREZ.
+                let leave = unsafe { view.payload.derez };
+                assert_eq!((leave.tick, leave.creature_id), (7, 1));
+            }
             let verdict = client_thread.join().expect("client thread");
             assert_eq!(verdict, expected, "role {role:?} staging ACTIONS answered the wrong status");
             (table.close)(connection);
@@ -1419,6 +1503,11 @@ mod tests {
 
     #[test]
     fn the_server_half_carries_a_whole_world_tick() {
+        check_broadcast(Role::Spectator);
+        check_broadcast(Role::CreatureHost);
+    }
+
+    fn check_broadcast(role: Role) {
         let table = vtable();
         let mut status: LnkStatus = -1;
         let server = (table.listen)(0, WORLD, &raw mut status, std::ptr::null_mut(), 0);
@@ -1438,16 +1527,7 @@ mod tests {
             let address = CString::new(format!("127.0.0.1:{port}")).expect("address");
             let mut welcome = unsafe { std::mem::zeroed::<Welcome>() };
             let mut status: LnkStatus = -1;
-            let client = (table.connect)(
-                address.as_ptr(),
-                Role::Spectator as u8,
-                WORLD,
-                5_000,
-                &raw mut welcome,
-                &raw mut status,
-                std::ptr::null_mut(),
-                0,
-            );
+            let client = (table.connect)(address.as_ptr(), role as u8, WORLD, 5_000, &raw mut welcome, &raw mut status, std::ptr::null_mut(), 0);
             assert_eq!(status, LNK_OK);
             assert!(!client.is_null());
             assert_eq!(welcome.current_tick, 900);
@@ -1461,7 +1541,11 @@ mod tests {
             let mut view = unsafe { std::mem::zeroed::<MessageView>() };
             let mut seen = Vec::new();
             let deadline = std::time::Instant::now() + PATIENCE;
-            while seen.len() < 4 {
+            let mut expected = vec![MessageType::TickState as u8, MessageType::Event as u8, MessageType::Derez as u8];
+            if role == Role::CreatureHost {
+                expected.push(MessageType::Refused as u8);
+            }
+            while seen.len() < expected.len() {
                 match (table.poll)(client, &raw mut view) {
                     LNK_NOTHING_YET => {
                         assert!(std::time::Instant::now() < deadline, "the world tick never arrived");
@@ -1496,13 +1580,7 @@ mod tests {
                     other => panic!("poll answered {other}"),
                 }
             }
-            let expected = vec![
-                MessageType::TickState as u8,
-                MessageType::Event as u8,
-                MessageType::Derez as u8,
-                MessageType::Refused as u8,
-            ];
-            assert_eq!(seen, expected, "one coalesced write, four frames, in order");
+            assert_eq!(seen, expected, "one coalesced write, in order");
             (table.close)(client);
         });
 
@@ -1517,7 +1595,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         };
         assert_eq!(status, LNK_OK);
-        assert_eq!(hello.role, Role::Spectator as u8);
+        assert_eq!(hello.role, role as u8);
         assert_eq!(hello.protocol_version, PROTOCOL_VERSION);
 
         let welcome = Welcome {
@@ -1607,13 +1685,15 @@ mod tests {
             reserved0: [0; 4],
         };
         assert_eq!((table.send_derez)(connection, &raw const derez), LNK_OK);
-        let refused = Refused {
-            tick: 901,
-            creature_id: 9,
-            reason: crate::protocol::RefusalReason::Owned as u8,
-            reserved0: [0; 3],
-        };
-        assert_eq!((table.send_refused)(connection, &raw const refused), LNK_OK);
+        if role == Role::CreatureHost {
+            let refused = Refused {
+                tick: 901,
+                creature_id: 9,
+                reason: crate::protocol::RefusalReason::Owned as u8,
+                reserved0: [0; 3],
+            };
+            assert_eq!((table.send_refused)(connection, &raw const refused), LNK_OK);
+        }
         assert_eq!((table.send_refused)(connection, std::ptr::null()), LNK_BAD_ARGUMENT);
         let mut everything_left = 0u8;
         assert_eq!((table.flush)(connection, &raw mut everything_left), LNK_OK);
@@ -2115,6 +2195,19 @@ mod tests {
             odour: [0.0; 16],
         };
         assert_eq!((table.send_proprioception)(disk, &raw const letter, std::ptr::null()), LNK_OK);
+        let leave = Derez {
+            tick: 501,
+            creature_id: 7,
+            reserved0: [0; 4],
+        };
+        let refusal = Refused {
+            tick: 501,
+            creature_id: 8,
+            reason: crate::protocol::RefusalReason::Owned as u8,
+            reserved0: [0; 3],
+        };
+        assert_eq!((table.send_derez)(disk, &raw const leave), LNK_OK);
+        assert_eq!((table.send_refused)(disk, &raw const refusal), LNK_OK);
         let mut view = unsafe { std::mem::zeroed::<MessageView>() };
         assert_eq!((table.poll)(disk, &raw mut view), LNK_NOTHING_YET);
         let mut everything_left = 0u8;
@@ -2168,6 +2261,8 @@ mod tests {
 
         // A replay has nobody to talk to.
         assert_eq!((table.send_ping)(replay, 1), LNK_BAD_ARGUMENT);
+        assert_eq!((table.send_derez)(replay, &raw const leave), LNK_BAD_ARGUMENT);
+        assert_eq!((table.send_refused)(replay, &raw const refusal), LNK_BAD_ARGUMENT);
         assert_eq!((table.send_tick_state)(replay, &raw const header, rows.as_ptr(), std::ptr::null()), LNK_BAD_ARGUMENT);
 
         // What was said, in order, then the farewell, then the end.
@@ -2177,6 +2272,14 @@ mod tests {
         assert_eq!(unsafe { (*view.payload.tick_state.states).creature_id }, 7);
         assert_eq!((table.poll)(replay, &raw mut view), LNK_OK);
         assert_eq!(view.message_type, MessageType::Proprioception as u8);
+        assert_eq!((table.poll)(replay, &raw mut view), LNK_OK);
+        assert_eq!(view.message_type, MessageType::Derez as u8);
+        // SAFETY: the type byte names DEREZ.
+        assert_eq!(unsafe { view.payload.derez }, leave);
+        assert_eq!((table.poll)(replay, &raw mut view), LNK_OK);
+        assert_eq!(view.message_type, MessageType::Refused as u8);
+        // SAFETY: the type byte names REFUSED.
+        assert_eq!(unsafe { view.payload.refused }, refusal);
         assert_eq!((table.poll)(replay, &raw mut view), LNK_OK);
         assert_eq!(view.message_type, MessageType::Bye as u8);
         assert_eq!((table.poll)(replay, &raw mut view), LNK_PEER_CLOSED, "the end of the Disk is the world closing");

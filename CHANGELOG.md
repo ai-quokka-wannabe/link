@@ -481,6 +481,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Keep the spectator a spectator.** A spectator could still send a leave or receive a
+  creature host's letter. The C table checks those roles on send. Live connections check them on receipt.
+  A second HELLO or WELCOME on a live connection now ends it. Disks keep their own rules.
+
 - **Carry only the outstanding bytes across ticks.** A socket that kept accepting all but
   one byte retained the history of the whole connection. Link now reclaims a sent prefix
   once it is at least as large as the remainder. A refused frame header also closes the

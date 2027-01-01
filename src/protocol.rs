@@ -485,7 +485,8 @@ pub struct Proprioception {
     pub odour: [f32; ODOUR_READINGS],
 }
 
-/// DEREZ, server to every client: the creature leaves the world at this tick.
+/// DEREZ: a host can request a leave for its own creature. Master Control checks ownership,
+/// stamps the leave with the world's tick and broadcasts it to every client.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Derez {

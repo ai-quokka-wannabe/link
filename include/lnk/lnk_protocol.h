@@ -476,8 +476,9 @@ typedef struct LnkProprioception {
     float odour[LNK_AMPHIDS * LNK_ODOUR_RECEPTORS];
 } LnkProprioception;
 
-/*! DEREZ, server to every client: the creature leaves the world at this tick. A leave is a
-    broadcast and nothing else - late arrival is not a special case, and neither is departure. */
+/*! DEREZ: a creature host may request that one of its own creatures leave. Master Control
+    checks ownership and stamps the accepted leave with the world's tick. Its broadcast to
+    every client tells them when that creature left. A spectator can only receive it. */
 typedef struct LnkDerez {
     uint64_t tick;
     uint32_t creature_id;
