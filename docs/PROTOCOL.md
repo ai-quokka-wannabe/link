@@ -75,7 +75,7 @@ sequenceDiagram
 
     Note over H,MC: Handshake
     H->>MC: magic LNK1, then HELLO (version, fingerprints, role)
-    alt the fingerprints match, protocol and world
+    alt the protocol version and both fingerprints match
         MC->>H: WELCOME (current tick, tick length, client id, reflection attenuation)
         MC->>H: REZ of every creature already living
     else they do not
@@ -133,7 +133,7 @@ What the picture cannot show:
   letter beside the specific force, so the host derives nothing from TICK_STATE.
 - **BYE is a courtesy, not a contract.** A power cut sends no BYE; an end that hears nothing for ten
   seconds declares the other dead, and a dead host's creatures stay in the world on the neutral reflex.
-- **Refusals before WELCOME are text, not frames** - bad magic, a wrong fingerprint, an invalid role, a
+- **Refusals before WELCOME are text, not frames** - bad magic, a wrong version or fingerprint, an invalid role, a
   different world - because they happen before the two ends have agreed they speak the same frames.
 
 ---

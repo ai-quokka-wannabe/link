@@ -33,8 +33,8 @@
 compile_error!("The Link protocol is little-endian on the wire; a big-endian host needs a swap layer that does not exist.");
 
 /// `LNK_PROTOCOL_VERSION`: bumped whenever any declaration changes meaning or layout. The
-/// handshake carries the header's fingerprint rather than this number; the number exists for
-/// the human-readable refusal.
+/// handshake and the Disk both carry this number and the header's fingerprint. Each must
+/// agree with this build, as the fingerprint leaves out the version line.
 pub const PROTOCOL_VERSION: u32 = 14;
 
 /// `LNK_DEFAULT_PORT`: where Master Control listens when nobody names another port. A default
