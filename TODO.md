@@ -44,7 +44,7 @@ fingerprint comparison, a dropped partial-write carry, a forgotten partial heade
 
 ## Etape 4 — the C ABI surface
 
-**Done, both halves; ABI version 11 today.** `include/lnk/lnk_client.h` declares the surface and `src/abi.rs`
+**Done, both halves at client ABI 12.** `include/lnk/lnk_client.h` declares the surface and `src/abi.rs`
 implements it: one exported symbol, `lnkGetClientVTable`, returning NULL for any version but its
 own — the flagship's `tglGetProgramVTable` refusal, reproduced — with `vtable_bytes` and
 `abi_version` as the table's first members. Behind it: connect (the whole handshake, refusals
@@ -93,7 +93,7 @@ be exactly what they accept, or the refusal happens at the wrong end of the wire
 server-held end with no peer — every `send_*` stages a frame, `flush` writes them, `close` writes
 `BYE` — fed by Master Control from the same per-subscriber loop as every citizen, so the file holds
 what was said in the wire's own bytes. `replay_open` reads it back as a client-held end whose
-`poll` yields the frames in order; its header (protocol fingerprint, world fingerprint, start
+`poll` yields the frames in order; its header (protocol version and fingerprint, world fingerprint, start
 tick, dt, start time and, since v13, reflection attenuation) is judged as a handshake is, in the same words. The owner named it: a
 recording is a *Disk*, and the program that reads Disks back is *Clu*, which lives in Master
 Control.

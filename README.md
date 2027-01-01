@@ -17,7 +17,8 @@ Every box loads the same built `link` library and every arrow is a Link connecti
 host embodies a creature (REZ) and sends what its Program wants to do (ACTIONS); Master Control steps
 the world and sends back the whole settled world every tick (TICK_STATE), the sounds in it (EVENT), and
 to each creature's own host what its body felt (PROPRIOCEPTION). [docs/PROTOCOL.md](docs/PROTOCOL.md)
-draws a session's whole life, message by message.
+draws a session's whole life, message by message, including how to keep
+[picture and sound on the same tick](docs/PROTOCOL.md#picture-and-sound-from-one-tick).
 
 ## Start Here
 

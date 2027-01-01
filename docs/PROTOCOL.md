@@ -143,6 +143,35 @@ What the picture cannot show:
 
 ---
 
+## Picture and Sound from One Tick
+
+Link preserves frame order. It does not mark the end of a tick. The rules below rely on
+Master Control sending TICK_STATE for N, then every EVENT for N, then the owners' letters
+for N, before the next snapshot. A DEREZ can come between the state and the sounds.
+An empty poll means only that no whole frame is ready.
+
+**Both roles borrow data until the next poll or close.** Consume or copy each REZ model and
+each snapshot's creature and food rows before polling again. Keep the models and velocities
+for that snapshot with it. Collect events with the same tick in order.
+
+- **A hosted learner** takes the eyes and ears from one Program callback. For every
+  body it owns, the host must also consume or copy each letter's contacts before polling
+  again. Keep the letter and contacts together by tick and creature ID. Once all the
+  matching letters arrive, every sound for that tick has already arrived.
+- **A spectator** owns no body. The next TICK_STATE closes the previous set, even if it
+  held no sounds. A host without a body follows this rule too, for example while waiting
+  for its first REZ or after a refusal. A complete set costs one tick of delay.
+
+A PONG answers a PING. It says nothing about movement. An observing host can refrain from
+sending ACTIONS from the outset. To request a stop when an ordinary Program goes silent,
+send explicit zero actions. With missing ACTIONS the world can repeat the last accepted
+intent for one tick before coasting.
+
+A BYE closes the final set only if the sender guarantees a complete tick before saying
+goodbye. Link can append BYE to whatever has been staged, including part of a tick.
+Without that guarantee, or on a broken connection, discard the unfinished set and start
+afresh at WELCOME.
+
 ## Inside a TICK_STATE
 
 The one message that grows with the world. Its length must equal the header plus every row, checked
