@@ -481,6 +481,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Explain how to pair a tick with its sounds.** A spectator has no letter to mark the
+  last sound. The guide now spells out when a tick is complete and which data must survive
+  the next poll. The setup notes name the Python requirement and the separate locations of
+  headers and library. The list of completed work gives the current client ABI.
+
 - **Keep the spectator a spectator.** A spectator could still send a leave or receive a
   creature host's letter. The C table checks those roles on send. Live connections check them on receipt.
   A second HELLO or WELCOME on a live connection now ends it. Disks keep their own rules.

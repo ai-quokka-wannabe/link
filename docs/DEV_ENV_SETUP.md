@@ -16,8 +16,8 @@ cargo test --locked
 python tools/check_protocol_version.py check
 ```
 
-That needs rustup and a C toolchain for the linker, nothing else. Everything below is the long
-version.
+The build needs rustup and a C toolchain for the linker. The last command also needs
+Python 3.10 or later. Use `python3` on Linux.
 
 ---
 
@@ -53,9 +53,10 @@ cargo test --locked
 python tools/check_protocol_version.py check
 ```
 
-The first `cargo` run installs Rust 1.99.1. `cargo build --release` puts the library at
-`target/release/link.dll` (`liblink.so` on Linux) beside the C headers in `include/lnk/`; nothing
-runs it by itself - Master Control and the Grid load it from beside their own executables.
+The first Cargo run installs Rust 1.99.1. `cargo build --release --locked` puts the library at
+`target/release/link.dll` (`target/release/liblink.so` on Linux). The headers stay in `include/lnk/`.
+Master Control and the Grid each load a copy of the library beside their own executable.
+If an old copy refuses client ABI 12, rebuild the consumer with its Link submodule initialised.
 
 ## Linux (Ubuntu / Debian)
 
