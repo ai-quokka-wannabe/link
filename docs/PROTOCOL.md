@@ -35,7 +35,8 @@ flowchart LR
 
 The receiver checks the length against the type *before* copying anything: a fixed-size message must
 be exactly its struct's size, and the three variable-size ones (REZ, TICK_STATE, PROPRIOCEPTION) must
-match their own counts exactly. A frame that does not fit is refused whole, never partially read.
+allow a whole number of rows under the caps. After reading the payload, the receiver checks its
+counts against that same length before copying any row.
 
 ---
 

@@ -159,6 +159,10 @@ pub enum DecodeError {
         triangles: u32,
         materials: u32,
     },
+    /// No choice of whole rows within the three REZ caps can fill this frame.
+    RaggedRez {
+        got: usize,
+    },
     /// A REZ whose declared counts do not sum to its frame length.
     RezLengthMismatch {
         expected: usize,
@@ -290,8 +294,8 @@ pub enum PayloadRule {
     /// `creatures <= TICK_STATE_MAX_CREATURES` and `foods <= TICK_STATE_MAX_FOOD`; the counts
     /// inside the header then judge the exact sum before any row is copied.
     TickState,
-    /// REZ: at least its header, at most a maximal body; the counts inside the header then
-    /// judge the exact sum before any row is copied.
+    /// REZ: its header plus whole vertex, triangle and material rows within their caps.
+    /// The payload counts must then give the exact sum before any row is copied.
     Rez,
     /// PROPRIOCEPTION: `header + contacts * row` with `contacts <= CONTACTS_MAX`.
     Proprioception,
@@ -350,6 +354,32 @@ const fn max_rez_payload_bytes() -> usize {
         + REZ_MAX_VERTICES as usize * size_of::<RezVertex>()
         + REZ_MAX_TRIANGLES as usize * size_of::<RezTriangle>()
         + REZ_MAX_MATERIALS as usize * size_of::<RezMaterial>()
+}
+
+/// Whether whole rows under their caps can fill a REZ of this length. A material occupies
+/// two triangle slots, so the two sections together can fill every whole slot up to their
+/// combined cap. Start with enough vertices to leave at most that much. Four successive
+/// vertex counts cover every possible alignment of 12-byte vertices against 16-byte slots.
+const fn rez_length_fits(length: usize) -> bool {
+    if length < REZ_HEADER_BYTES || length > max_rez_payload_bytes() {
+        return false;
+    }
+    const VERTEX: usize = size_of::<RezVertex>();
+    const SLOT: usize = size_of::<RezTriangle>();
+    const _: () = assert!(size_of::<RezMaterial>() == 2 * SLOT);
+    let rows = length - REZ_HEADER_BYTES;
+    let tail_cap = max_rez_payload_bytes() - REZ_HEADER_BYTES - REZ_MAX_VERTICES as usize * VERTEX;
+    if !rows.is_multiple_of(size_of::<u32>()) {
+        return false;
+    }
+    let mut vertices = rows.saturating_sub(tail_cap).div_ceil(VERTEX);
+    while vertices <= REZ_MAX_VERTICES as usize && vertices * VERTEX <= rows {
+        if (rows - vertices * VERTEX).is_multiple_of(SLOT) {
+            return true;
+        }
+        vertices += 1;
+    }
+    false
 }
 
 /// The most bytes any legal frame occupies on the wire, header included — a receive buffer this
@@ -426,11 +456,8 @@ pub const fn check_length(rule: PayloadRule, length: usize) -> Result<(), Decode
             // The header-time bound: the counts live inside the payload, so the exact sum is
             // judged in decode — but a frame that cannot possibly be a REZ dies here, before
             // the transport asks the socket for its payload.
-            if length < REZ_HEADER_BYTES || length > max_rez_payload_bytes() {
-                Err(DecodeError::RezLengthMismatch {
-                    expected: REZ_HEADER_BYTES,
-                    got: length,
-                })
+            if !rez_length_fits(length) {
+                Err(DecodeError::RaggedRez { got: length })
             } else {
                 Ok(())
             }
@@ -2412,23 +2439,49 @@ mod tests {
     }
 
     #[test]
+    fn only_a_sum_of_whole_rez_rows_passes_the_frame_header() {
+        // Form every possible sum independently of the gate. First collect the distinct
+        // triangle and material lengths, so equal sums need only be visited once per vertex count.
+        let mut tails = std::collections::BTreeSet::new();
+        for triangles in 0..=REZ_MAX_TRIANGLES as usize {
+            for materials in 0..=REZ_MAX_MATERIALS as usize {
+                tails.insert(triangles * size_of::<RezTriangle>() + materials * size_of::<RezMaterial>());
+            }
+        }
+        let mut possible = vec![false; u16::MAX as usize + 1];
+        for vertices in 0..=REZ_MAX_VERTICES as usize {
+            for tail in &tails {
+                possible[REZ_HEADER_BYTES + vertices * size_of::<RezVertex>() + tail] = true;
+            }
+        }
+        for (length, fits) in possible.into_iter().enumerate() {
+            assert_eq!(check_length(PayloadRule::Rez, length).is_ok(), fits, "REZ payload of {length} bytes");
+        }
+    }
+
+    #[test]
     fn a_rez_whose_counts_and_length_disagree_is_refused() {
         let frame = frame_of(&sample_rez(4, 2, 1));
         let payload = &frame[FRAME_HEADER_BYTES..];
         // One byte short, one byte long: the exact sum is the law.
         let short = &payload[..payload.len() - 1];
-        assert!(matches!(decode(MessageType::Rez as u8, short), Err(DecodeError::RezLengthMismatch { .. })));
+        assert!(matches!(decode(MessageType::Rez as u8, short), Err(DecodeError::RaggedRez { .. })));
         let mut long = payload.to_vec();
         long.push(0);
-        assert!(matches!(decode(MessageType::Rez as u8, &long), Err(DecodeError::RezLengthMismatch { .. })));
+        assert!(matches!(decode(MessageType::Rez as u8, &long), Err(DecodeError::RaggedRez { .. })));
+        // A whole extra vertex passes the frame header. Only the counts rule it out.
+        let mut extra = payload.to_vec();
+        extra.extend_from_slice(&[0; size_of::<RezVertex>()]);
+        assert_eq!(check_length(PayloadRule::Rez, extra.len()), Ok(()));
+        assert_eq!(
+            decode(MessageType::Rez as u8, &extra),
+            Err(DecodeError::RezLengthMismatch { expected: 160, got: 172 })
+        );
         // Shorter than the header itself is refused at header time, by the rule.
-        assert!(matches!(
-            check_length(PayloadRule::Rez, REZ_HEADER_BYTES - 1),
-            Err(DecodeError::RezLengthMismatch { .. })
-        ));
+        assert!(matches!(check_length(PayloadRule::Rez, REZ_HEADER_BYTES - 1), Err(DecodeError::RaggedRez { .. })));
         assert!(matches!(
             check_length(PayloadRule::Rez, max_rez_payload_bytes() + 1),
-            Err(DecodeError::RezLengthMismatch { .. })
+            Err(DecodeError::RaggedRez { .. })
         ));
         assert_eq!(check_length(PayloadRule::Rez, REZ_HEADER_BYTES), Ok(()));
     }

@@ -96,8 +96,9 @@ platforms, so it cannot rot: it is the build, not a side check.
 The contract is pinned at protocol version 14: `include/lnk/lnk_protocol.h` carries the framing,
 all twelve messages as no-padding PODs, and the version and fingerprint checked on connection and replay —
 mirrored field for field and size-asserted again in `src/protocol.rs`, guarded in CI by
-`tools/check_protocol_version.py`, and drawn in [docs/PROTOCOL.md](docs/PROTOCOL.md). The codec turns frames into messages by refusal, and the
-transport carries them over TCP — a mismatched contract is refused at the handshake in words a
+`tools/check_protocol_version.py`, and drawn in [docs/PROTOCOL.md](docs/PROTOCOL.md). Link refuses an impossible REZ length
+as soon as the three frame header bytes arrive. The payload must fit whole vertex, triangle and material
+rows within their caps. The transport carries frames over TCP — a mismatched contract is refused at the handshake in words a
 human can read. The built library exports one symbol, `lnkGetClientVTable`
 (`include/lnk/lnk_client.h`), behind which both ends of the wire live — the connecting client
 and the listening server, localhost-only while the trust stance holds; no panic ever crosses

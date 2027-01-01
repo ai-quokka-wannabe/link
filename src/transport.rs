@@ -279,7 +279,12 @@ impl Connection {
     /// spectator, a message the wrong way — is the connection's end: hang up and report, exactly
     /// as the doctrine demands.
     pub fn poll(&mut self) -> Result<Option<Message>, TransportError> {
-        match self.reader.pump(&mut self.stream)? {
+        // A bad frame header is final too. The caller may keep its handle until the end of
+        // the tick, but the peer must see the close as soon as the frame is refused.
+        let frame = self.reader.pump(&mut self.stream).inspect_err(|_| {
+            let _ = self.stream.shutdown(Shutdown::Both);
+        })?;
+        match frame {
             None => Ok(None),
             Some((type_byte, payload)) => {
                 let message = match decode(type_byte, &payload) {
@@ -1354,6 +1359,34 @@ mod tests {
 
         assert_eq!(poll_until_message(&mut connection), actions(7), "reassembly across arbitrarily small reads");
         client.join().expect("client thread");
+    }
+
+    #[test]
+    fn refusing_a_partial_rez_row_closes_the_socket_before_drop() {
+        let (listener, address) = loopback();
+        let mut peer = TcpStream::connect_timeout(&address, PATIENCE).expect("connect");
+        let (stream, _) = listener.accept().expect("accept");
+        let mut receiver = Connection::framed(stream, false, false, true).expect("server");
+        let mut frame = vec![49, 0, MessageType::Rez as u8];
+        frame.resize(FRAME_HEADER_BYTES + 49, 0);
+        peer.write_all(&frame).expect("REZ with one extra byte");
+        assert!(matches!(await_verdict(&mut receiver), Err(TransportError::Frame(DecodeError::RaggedRez { got: 49 }))));
+
+        peer.set_read_timeout(Some(Duration::from_secs(1))).expect("timeout");
+        let closed = peer.read(&mut [0u8; 1]);
+        assert!(
+            matches!(closed, Ok(0)) || matches!(closed, Err(ref e) if e.kind() == ErrorKind::ConnectionReset),
+            "got {closed:?}"
+        );
+    }
+
+    #[test]
+    fn a_rez_with_a_partial_row_stops_at_the_frame_header() {
+        let length = (size_of::<Rez>() as u16 + 1).to_le_bytes();
+        let mut bytes = &[length[0], length[1], MessageType::Rez as u8, 77][..];
+        let result = FrameReader::new().pump(&mut bytes);
+        assert!(matches!(result, Err(TransportError::Frame(DecodeError::RaggedRez { got: 49 }))));
+        assert_eq!(bytes, [77], "no payload byte was read");
     }
 
     #[test]
