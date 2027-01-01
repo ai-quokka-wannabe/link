@@ -481,6 +481,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Carry only the outstanding bytes across ticks.** A socket that kept accepting all but
+  one byte retained the history of the whole connection. Link now reclaims a sent prefix
+  once it is at least as large as the remainder. A refused frame header also closes the
+  connection immediately, as a refused payload already did.
+
 - **Refuse impossible REZ lengths at the frame header.** The old check accepted every length
   between the two limits, even one byte over an empty REZ. Link now asks whether whole rows
   under the three caps can fill the frame before reading any payload.

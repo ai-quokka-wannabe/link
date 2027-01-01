@@ -217,6 +217,12 @@ impl WriteBuffer {
                     if self.pending_bytes() > WRITE_BUFFER_LIMIT_BYTES {
                         return Err(TransportError::WriteBufferOverflow);
                     }
+                    // A socket may accept almost every tick without ever emptying the buffer.
+                    // Reclaim the sent prefix once it pays for moving the remainder.
+                    if self.written >= self.pending_bytes() {
+                        self.pending.drain(..self.written);
+                        self.written = 0;
+                    }
                     return Ok(false);
                 }
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
@@ -1401,6 +1407,7 @@ mod tests {
             // header alone, no payload ever read.
             raw.write_all(&[0xFF, 0xFF, MessageType::Hello as u8]).expect("hostile header");
             raw.flush().expect("flush");
+            raw
         });
 
         let (stream, _) = listener.accept().expect("accept");
@@ -1422,12 +1429,15 @@ mod tests {
             matches!(verdict, Err(TransportError::Frame(DecodeError::WrongLength { expected: 48, got: 65535 }))),
             "got {verdict:?}"
         );
-        // The connection is over, as the header says: the socket is shut, not merely judged.
-        let mut probe = [0u8; 1];
-        let _ = connection.stream.set_nonblocking(false);
-        let _ = connection.stream.set_read_timeout(Some(Duration::from_millis(500)));
-        assert!(!matches!(connection.stream.read(&mut probe), Ok(1)), "a refused connection must be shut");
-        client.join().expect("client thread");
+        // Keep both handles alive. A timeout on the server proved only that the client had
+        // nothing more to send. The peer must see the close before the server drops its handle.
+        let mut peer = client.join().expect("client thread");
+        peer.set_read_timeout(Some(Duration::from_secs(1))).expect("timeout");
+        let closed = peer.read(&mut [0u8; 1]);
+        assert!(
+            matches!(closed, Ok(0)) || matches!(closed, Err(ref e) if e.kind() == ErrorKind::ConnectionReset),
+            "got {closed:?}"
+        );
     }
 
     /// A sink that accepts five bytes per call: the partial-write carry, forced determinist­ically.
@@ -1444,6 +1454,62 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_partial_flush_does_not_keep_every_previous_tick() {
+        // Leave one byte outstanding after each tick, even as the previous remainder goes out.
+        struct Pace(Vec<u8>, usize);
+        impl Write for Pace {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.1 == 0 {
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                let take = bytes.len().min(self.1);
+                self.0.extend_from_slice(&bytes[..take]);
+                self.1 -= take;
+                Ok(take)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // A short write keeps its offset. Queue another frame while the first is still
+        // outstanding, then reach exactly half the batch and reclaim the prefix.
+        let mut writer = WriteBuffer::new();
+        let mut sink = Pace(Vec::new(), 1);
+        writer.queue(&actions(1)).expect("queue");
+        let first = writer.pending.clone();
+        assert!(!writer.flush_into(&mut sink).expect("one byte"));
+        assert_eq!(writer.written, 1);
+        assert_eq!(writer.pending, first);
+        writer.queue(&actions(2)).expect("queue");
+        let both = writer.pending.clone();
+        let half = both.len() / 2;
+        sink.1 = half - 1;
+        assert!(!writer.flush_into(&mut sink).expect("half a batch"));
+        assert_eq!(writer.written, 0);
+        assert_eq!(writer.pending, &both[half..]);
+        sink.1 = half;
+        assert!(writer.flush_into(&mut sink).expect("remaining half"));
+        assert_eq!(sink.0, both);
+
+        let mut writer = WriteBuffer::new();
+        let mut sink = Pace(Vec::new(), 0);
+        let mut expected = Vec::new();
+        for tick in 1..=100 {
+            let message = Message::Ping(crate::protocol::Ping { nonce: tick << 56 });
+            encode(&message, &mut expected).expect("encode");
+            writer.queue(&message).expect("queue");
+            sink.1 = writer.pending_bytes() - 1;
+            assert!(!writer.flush_into(&mut sink).expect("partial write"));
+            assert_eq!(writer.pending_bytes(), 1);
+            assert!(writer.pending.len() <= 2, "carried the written prefix at tick {tick}");
+        }
+        sink.1 = 1;
+        assert!(writer.flush_into(&mut sink).expect("final byte"));
+        assert_eq!(sink.0, expected);
     }
 
     #[test]
