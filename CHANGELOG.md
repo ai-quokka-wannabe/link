@@ -481,6 +481,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Keep a Disk's clock finite.** A non-finite tick length used to reach replay through the
+  file header even though WELCOME refused it. Recording now checks before opening the file,
+  preserving any earlier recording, and replay checks before returning the header.
+
 - **Check the protocol version as well as the fingerprint.** The fingerprint leaves out the
   version line. A HELLO or Disk with the right bytes and the wrong number used to pass.
   Both now have to agree, with both versions named on disagreement. Protocol 14 and client

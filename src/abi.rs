@@ -2159,6 +2159,13 @@ mod tests {
             assert!(!refused_path.exists(), "a refused Disk is never created");
         }
 
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let refused = (table.record_open)(c_refused.as_ptr(), WORLD, 0, bad, 0.9, 0, &raw mut status, std::ptr::null_mut(), 0);
+            assert!(refused.is_null(), "{bad}");
+            assert_eq!(status, LNK_REFUSED, "{bad}");
+            assert!(!refused_path.exists(), "a refused tick length must not create a file");
+        }
+
         // A replay has nobody to talk to.
         assert_eq!((table.send_ping)(replay, 1), LNK_BAD_ARGUMENT);
         assert_eq!((table.send_tick_state)(replay, &raw const header, rows.as_ptr(), std::ptr::null()), LNK_BAD_ARGUMENT);
