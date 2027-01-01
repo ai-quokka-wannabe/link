@@ -59,11 +59,8 @@ pub enum TransportError {
     /// library enforces itself, on the server end, so the rule cannot drift between consumers.
     /// The connection is shut before this is returned.
     ActionsFromSpectator,
-    /// A message arrived at the end that only sends it: WELCOME, TICK_STATE, EVENT,
-    /// PROPRIOCEPTION or REFUSED at the server, HELLO or ACTIONS at the client. Every message
-    /// flows its own way, and an end that speaks the other's words is violating the protocol -
-    /// the wire refuses nonsense in both directions. The name says which; the connection is shut
-    /// first.
+    /// A message arrived outside its role, direction or phase. The name says which message
+    /// was out of place. The connection is shut first.
     WrongWay(&'static str),
     /// The outgoing buffer passed [`WRITE_BUFFER_LIMIT_BYTES`] — the peer is not reading, and
     /// an unbounded buffer would be an allocation the peer controls. The connection is over.
@@ -267,10 +264,10 @@ impl Connection {
         })
     }
 
-    /// Whether this end may send PROPRIOCEPTION: only a server-held connection.
+    /// Whether the server may send the owner's letter to this peer. A spectator owns no body.
     #[must_use]
     pub fn may_send_proprioception(&self) -> bool {
-        self.server_held
+        self.server_held && !self.forbid_incoming_actions
     }
 
     /// False exactly when this end introduced itself as a spectator: a spectator never sends
@@ -308,7 +305,9 @@ impl Connection {
                 }
                 let wrong_way = if self.server_held {
                     match message {
+                        Message::Hello(_) => Some("HELLO"),
                         Message::Welcome(_) => Some("WELCOME"),
+                        Message::Derez(_) if self.forbid_incoming_actions => Some("DEREZ"),
                         Message::TickState { .. } => Some("TICK_STATE"),
                         Message::Event(_) => Some("EVENT"),
                         Message::Proprioception { .. } => Some("PROPRIOCEPTION"),
@@ -318,6 +317,9 @@ impl Connection {
                 } else {
                     match message {
                         Message::Hello(_) => Some("HELLO"),
+                        Message::Welcome(_) => Some("WELCOME"),
+                        Message::Proprioception { .. } if self.forbid_outgoing_actions => Some("PROPRIOCEPTION"),
+                        Message::Refused(_) if self.forbid_outgoing_actions => Some("REFUSED"),
                         Message::Actions(_) => Some("ACTIONS"),
                         _ => None,
                     }
@@ -976,10 +978,8 @@ mod tests {
         drop(client.join().expect("client thread"));
     }
 
-    #[test]
-    fn proprioception_flows_one_way_only() {
-        let (listener, address) = loopback();
-        let letter = Message::Proprioception {
+    fn sample_letter() -> Message {
+        Message::Proprioception {
             header: Proprioception {
                 tick: 1,
                 creature_id: 1,
@@ -994,7 +994,13 @@ mod tests {
                 odour: [0.0; 16],
             },
             contacts: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn proprioception_flows_one_way_only() {
+        let (listener, address) = loopback();
+        let letter = sample_letter();
         let client_letter = letter.clone();
         let client = std::thread::spawn(move || {
             let (mut connection, _) = connect(address, &local_hello(Role::CreatureHost, WORLD), PATIENCE).expect("handshake");
@@ -1032,6 +1038,71 @@ mod tests {
             "a letter arriving at the server ends the connection, got {verdict:?}"
         );
         drop(client.join().expect("client thread"));
+    }
+
+    // Enter the framed phase exactly as a successful handshake would. Keep both ends alive
+    // while the receiver judges the next message.
+    fn spectator_pair() -> (Connection, Connection) {
+        let (listener, address) = loopback();
+        let client = TcpStream::connect(address).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        (
+            Connection::framed(client, false, true, false).expect("spectator"),
+            Connection::framed(server, true, false, true).expect("server"),
+        )
+    }
+
+    #[test]
+    fn the_server_cannot_accept_a_second_hello() {
+        let (mut client, mut server) = spectator_pair();
+        client.queue(&Message::Hello(local_hello(Role::Spectator, WORLD))).expect("queue");
+        assert!(client.flush().expect("flush"));
+        assert!(matches!(await_verdict(&mut server), Err(TransportError::WrongWay("HELLO"))));
+    }
+
+    #[test]
+    fn the_server_cannot_welcome_a_client_twice() {
+        let (mut client, mut server) = spectator_pair();
+        server.queue(&welcome()).expect("queue");
+        assert!(server.flush().expect("flush"));
+        assert!(matches!(await_verdict(&mut client), Err(TransportError::WrongWay("WELCOME"))));
+    }
+
+    #[test]
+    fn a_spectator_cannot_derez_a_creature() {
+        let (mut client, mut server) = spectator_pair();
+        client
+            .queue(&Message::Derez(crate::protocol::Derez {
+                tick: 2,
+                creature_id: 1,
+                reserved0: [0; 4],
+            }))
+            .expect("queue");
+        assert!(client.flush().expect("flush"));
+        assert!(matches!(await_verdict(&mut server), Err(TransportError::WrongWay("DEREZ"))));
+    }
+
+    #[test]
+    fn a_spectator_never_receives_an_owners_letter() {
+        let (mut client, mut server) = spectator_pair();
+        server.queue(&sample_letter()).expect("queue");
+        assert!(server.flush().expect("flush"));
+        assert!(matches!(await_verdict(&mut client), Err(TransportError::WrongWay("PROPRIOCEPTION"))));
+    }
+
+    #[test]
+    fn a_spectator_never_receives_a_rez_refusal() {
+        let (mut client, mut server) = spectator_pair();
+        server
+            .queue(&Message::Refused(crate::protocol::Refused {
+                tick: 1,
+                creature_id: 1,
+                reason: crate::protocol::RefusalReason::Owned as u8,
+                reserved0: [0; 3],
+            }))
+            .expect("queue");
+        assert!(server.flush().expect("flush"));
+        assert!(matches!(await_verdict(&mut client), Err(TransportError::WrongWay("REFUSED"))));
     }
 
     #[test]

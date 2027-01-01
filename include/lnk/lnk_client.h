@@ -127,8 +127,8 @@ typedef struct LnkMessageView {
         LnkRefused refused; /*!< The world's word on a REZ it did not honour, to the one host that sent it. */
         LnkPing ping;
         LnkPong pong;
-        LnkHello hello;     /*!< Only on a server-held connection; at a client it is the wrong way, and refused. */
-        LnkActions actions; /*!< Likewise: a client's word. Every message flows its own way, and the wire judges. */
+        LnkHello hello;     /*!< Replay only. On a live socket accept() returns HELLO and poll() refuses a repeat. */
+        LnkActions actions; /*!< On a live socket only the server receives these, from a creature host. */
         LnkRezView rez;     /*!< A creature entering the world, validated whole by the wire. */
         LnkProprioceptionView proprioception; /*!< The owner's letter: this body's feel this tick. */
     } as;
@@ -166,11 +166,9 @@ typedef struct LnkClientVTable {
 
     /*! One complete message if the socket holds one (LNK_OK, view written), LNK_NOTHING_YET if
         it does not. Never blocks. Any other status ends the connection's useful life, the socket
-        already shut: a frame the codec refuses; ACTIONS or REZ on a server-held connection whose
-        HELLO said spectator, the role violation the protocol header names; and a message the
-        wrong way - WELCOME, TICK_STATE, EVENT, PROPRIOCEPTION or REFUSED arriving at the server,
-        HELLO or ACTIONS arriving at a client - since every message flows its own way. All
-        LNK_FRAME_REFUSED. */
+        already shut. A malformed frame, HELLO or WELCOME after the handshake, a message in
+        the wrong direction or a message outside the agreed role earns LNK_FRAME_REFUSED.
+        Spectators cannot send REZ, ACTIONS or DEREZ, or receive PROPRIOCEPTION or REFUSED. */
     LnkStatus (*poll)(LnkClient* client, LnkMessageView* out_message);
 
     /*! Stage the creature's intent for the next flush - the current tick's forty bytes and the
@@ -259,12 +257,13 @@ typedef struct LnkClientVTable {
         a non-finite position or strength is refused (LNK_BAD_ARGUMENT), and nothing is staged. */
     LnkStatus (*send_event)(LnkClient* connection, const LnkEvent* event);
 
-    /*! Stage a DEREZ - the creature leaves the world at this tick. */
+    /*! A host requests a leave for its own creature. Take the actual departure tick from
+        Master Control's DEREZ broadcast. A spectator gets LNK_BAD_ARGUMENT on send. */
     LnkStatus (*send_derez)(LnkClient* connection, const LnkDerez* derez);
 
     /*! Stage a REFUSED on a server-held connection - the world's word to the one host whose
         REZ it did not honour, the reason one of LNK_REFUSED_*. A client never sends it: the
-        wire hangs up on one that does. Refused with LNK_BAD_ARGUMENT on a null pointer; a
+        wire hangs up on one that does. A null pointer or a spectator peer earns LNK_BAD_ARGUMENT. A
         reason nobody named is refused by the codec, and nothing is written. */
     LnkStatus (*send_refused)(LnkClient* connection, const LnkRefused* refused);
 
@@ -275,7 +274,7 @@ typedef struct LnkClientVTable {
         judges them (intake non-negative, every reading in [0, 1], all finite). Since protocol
         v14 (ABI 12) it carries angular_velocity too, refused unless finite as the force is.
         Refused with LNK_BAD_ARGUMENT on a connection this end dialled (a client never sends
-        it), on a null header, and on a count with no rows behind it. */
+        it), on a connection to a spectator, on a null header, and on a count with no rows behind it. */
     LnkStatus (*send_proprioception)(LnkClient* connection, const LnkProprioception* proprioception, const LnkContact* contacts);
 
     /*! Stop listening and free the server. Conversations already accepted from it live on;
